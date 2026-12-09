@@ -42,7 +42,7 @@ with st.sidebar:
     source_label = "camera"
     uploaded_file = None
     if source_type == "Klip lokal":
-        clips = sorted((ROOT / "video").glob("*.avi"))
+        clips = sorted((ROOT / "video").rglob("*.avi"))
         if clips:
             selected_clip = st.selectbox("Pilih klip", clips, format_func=lambda path: path.name)
             source = str(selected_clip)

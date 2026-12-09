@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from datetime import datetime
-from math import hypot
-from pathlib import Path
 from time import perf_counter
 
 import cv2
@@ -13,7 +10,6 @@ from ultralytics import YOLO
 from traffic.analytics import DetectionEvent, Point, crossed_line, is_wrong_way
 
 VEHICLE_CLASSES = ("car", "motorcycle", "bus", "truck")
-COCO_CLASS_IDS = (2, 3, 5, 7)
 
 
 class TrafficProcessor:
@@ -25,6 +21,7 @@ class TrafficProcessor:
         expected_direction: Point,
     ) -> None:
         self.model = YOLO(model_path)
+        self.class_ids = [i for i, n in self.model.names.items() if n in VEHICLE_CLASSES]
         self.confidence = confidence
         self.tripwire_y = tripwire_y
         self.expected_direction = expected_direction
@@ -40,7 +37,7 @@ class TrafficProcessor:
             frame,
             persist=True,
             tracker="bytetrack.yaml",
-            classes=list(COCO_CLASS_IDS),
+            classes=self.class_ids,
             conf=self.confidence,
             verbose=False,
         )
