@@ -23,12 +23,18 @@ CLASS_MAP = {2: 0, 3: 1, 5: 2, 7: 3}
 NAMES = ["car", "motorcycle", "bus", "truck"]
 
 
-def prepare(archive: Path, teacher: Path, out: Path, stride: int, conf: float, val_ratio: float, seed: int, device: str) -> Path:
+def prepare(archive: Path, teacher: Path, out: Path, stride: int, conf: float, val_ratio: float, seed: int, device: str,
+            extra_dir: Path | None = None, hd_stride: int = 10) -> Path:
     raw = out / "raw"
     if not raw.exists():
         with zipfile.ZipFile(archive) as z:
             z.extractall(raw, [n for n in z.namelist() if n.startswith("video/") and n.endswith(".avi")])
     clips = sorted((raw / "video").glob("*.avi"))
+    # extra higher-resolution clips (e.g. video/2/*.mp4), sampled less densely
+    # because consecutive frames of long clips are nearly identical
+    extra = sorted(extra_dir.rglob("*.mp4")) if extra_dir and extra_dir.is_dir() else []
+    strides = {c: stride for c in clips} | {c: hd_stride for c in extra}
+    clips = clips + extra
     random.Random(seed).shuffle(clips)
     n_val = max(1, int(len(clips) * val_ratio))
     split = {c: ("val" if i < n_val else "train") for i, c in enumerate(clips)}
@@ -46,7 +52,7 @@ def prepare(archive: Path, teacher: Path, out: Path, stride: int, conf: float, v
             if not ok:
                 break
             # frame 0 is corrupted by another video signal (see README_TRAFFICDB)
-            if index >= 1 and index % stride == 0:
+            if index >= 1 and index % strides[clip] == 0:
                 res = model.predict(frame, imgsz=640, conf=conf, classes=list(CLASS_MAP), device=device, verbose=False)[0]
                 lines = [
                     f"{CLASS_MAP[int(c)]} {x:.6f} {y:.6f} {w:.6f} {h:.6f}"
@@ -74,8 +80,11 @@ def main() -> None:
     p.add_argument("--base", default="yolo11n.pt")
     p.add_argument("--work", type=Path, default=Path("runs/finetune_data"))
     p.add_argument("--stride", type=int, default=2)
+    p.add_argument("--extra-dir", type=Path, default=Path("video"), help="folder with extra .mp4 clips")
+    p.add_argument("--hd-stride", type=int, default=10)
     p.add_argument("--conf", type=float, default=0.4)
     p.add_argument("--epochs", type=int, default=30)
+    p.add_argument("--batch", type=int, default=32)
     p.add_argument("--imgsz", type=int, default=320)
     p.add_argument("--device", default="mps")
     p.add_argument("--seed", type=int, default=0)
@@ -83,13 +92,14 @@ def main() -> None:
 
     yaml = a.work / "traffic.yaml"
     if not yaml.exists():
-        yaml = prepare(a.archive, a.teacher, a.work, a.stride, a.conf, 0.2, a.seed, a.device)
+        yaml = prepare(a.archive, a.teacher, a.work, a.stride, a.conf, 0.2, a.seed, a.device,
+                       a.extra_dir, a.hd_stride)
 
     # baseline: stock COCO model remapped to the 4 classes cannot be scored directly by
     # ultralytics, so evaluate it via its own class ids on the same val split.
     base = YOLO(a.base)
     tuned = YOLO(a.base)
-    tuned.train(data=str(yaml), epochs=a.epochs, imgsz=a.imgsz, batch=32, device=a.device,
+    tuned.train(data=str(yaml), epochs=a.epochs, imgsz=a.imgsz, batch=a.batch, device=a.device,
                 seed=a.seed, project=str(a.work.parent), name="finetune", exist_ok=True,
                 patience=10, workers=2, plots=False)
     best = Path(tuned.trainer.best)

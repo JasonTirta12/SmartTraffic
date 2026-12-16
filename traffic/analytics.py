@@ -56,3 +56,57 @@ class DetectionEvent:
     track_id: int
     vehicle_class: str
     confidence: float
+
+
+# --- Congestion -----------------------------------------------------------
+
+CONGESTION_LEVELS = ("lancar", "padat", "macet")  # free-flowing, busy, jammed
+
+
+def track_speed(history: deque[Point] | list[Point], diagonal: float) -> float | None:
+    """Mean per-frame displacement of a track, as a fraction of the frame diagonal."""
+    if len(history) < 3 or diagonal <= 0:
+        return None
+    points = list(history)
+    total = sum(
+        hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:])
+    )
+    return total / (len(points) - 1) / diagonal
+
+
+def classify_congestion(
+    vehicle_count: float,
+    mean_speed: float | None,
+    occupancy: float,
+    *,
+    jam_speed: float = 0.004,
+    slow_speed: float = 0.010,
+    min_vehicles: float = 3,
+    busy_vehicles: float = 3,
+    jam_occupancy: float = 0.30,
+) -> str:
+    """Classify traffic as lancar / padat / macet from density and speed.
+
+    Speed is in frame-diagonals per frame, so it does not depend on resolution.
+    With no speed estimate (too few tracks) only density can raise the level.
+    """
+    if mean_speed is None:
+        return "padat" if occupancy >= jam_occupancy else "lancar"
+    if (mean_speed < jam_speed and vehicle_count >= min_vehicles) or occupancy >= jam_occupancy * 1.5:
+        return "macet"
+    if (mean_speed < slow_speed and vehicle_count >= busy_vehicles) or occupancy >= jam_occupancy:
+        return "padat"
+    return "lancar"
+
+
+# --- Red-light violation ---------------------------------------------------
+
+
+def crossed_in_direction(
+    previous: Point, current: Point, start: Point, end: Point, direction: Point
+) -> bool:
+    """A line crossing that also moves along the legal traffic direction."""
+    if not crossed_line(previous, current, start, end):
+        return False
+    movement = (current[0] - previous[0], current[1] - previous[1])
+    return movement[0] * direction[0] + movement[1] * direction[1] > 0

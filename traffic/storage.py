@@ -104,9 +104,23 @@ class TrafficStore:
             return connection.execute(
                 """
                 SELECT occurred_at, source, track_id, vehicle_class, confidence,
-                       snapshot_path
+                       snapshot_path, event_type
                 FROM traffic_events
-                WHERE event_type = 'wrong_way'
+                WHERE event_type IN ('wrong_way', 'red_light')
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+
+    def congestion_history(self, limit: int = 50) -> list[sqlite3.Row]:
+        """Congestion changes; the level (padat / macet) is stored in vehicle_class."""
+        with self.connect() as connection:
+            return connection.execute(
+                """
+                SELECT occurred_at, source, vehicle_class AS level
+                FROM traffic_events
+                WHERE event_type = 'congestion'
                 ORDER BY id DESC
                 LIMIT ?
                 """,

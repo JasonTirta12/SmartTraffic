@@ -72,12 +72,37 @@ with st.sidebar:
         "Atas": (0.0, -1.0),
         "Bawah": (0.0, 1.0),
     }[direction_label]
+    with st.expander("🚦 Lampu merah persimpangan"):
+        light_choice = st.selectbox(
+            "Status lampu",
+            ["Nonaktif", "Otomatis (deteksi warna)", "Manual: Merah", "Manual: Kuning", "Manual: Hijau"],
+        )
+        light_mode = {
+            "Nonaktif": "off",
+            "Otomatis (deteksi warna)": "auto",
+            "Manual: Merah": "red",
+            "Manual: Kuning": "yellow",
+            "Manual: Hijau": "green",
+        }[light_choice]
+        stop_line = st.slider("Posisi garis berhenti (% tinggi)", 10, 95, 75, 1) / 100
+        light_roi = (0.0, 0.0, 0.2, 0.2)
+        if light_mode == "auto":
+            st.caption("Area lampu lalu lintas di kamera (% lebar/tinggi)")
+            lx = st.slider("Lebar area", 0, 100, (0, 20))
+            ly = st.slider("Tinggi area", 0, 100, (0, 20))
+            light_roi = (lx[0] / 100, ly[0] / 100, max(lx[1], lx[0] + 1) / 100, max(ly[1], ly[0] + 1) / 100)
+        st.caption(
+            "Pelanggaran dicatat saat kendaraan melewati garis berhenti searah "
+            "'Arah lalu lintas resmi' ketika lampu merah."
+        )
     max_frames = st.number_input(
         "Maksimum frame (0 = sampai selesai)", min_value=0, value=900, step=100
     )
     run = st.button("▶ Mulai analisis", type="primary", use_container_width=True)
 
-overview, live, violations = st.tabs(["Ringkasan", "Analisis video", "Pelanggaran"])
+overview, live, congestion_tab, violations = st.tabs(
+    ["Ringkasan", "Analisis video", "Kemacetan", "Pelanggaran"]
+)
 
 with overview:
     _, reset_column = st.columns([5, 1])
@@ -144,10 +169,21 @@ with overview:
         if not summary.empty
         else 0
     )
-    metric1, metric2, metric3 = st.columns(3)
+    total_red_light = (
+        int(summary.loc[summary["event_type"] == "red_light", "total"].sum())
+        if not summary.empty
+        else 0
+    )
+    total_congestion = (
+        int(summary.loc[summary["event_type"] == "congestion", "total"].sum())
+        if not summary.empty
+        else 0
+    )
+    metric1, metric2, metric3, metric4 = st.columns(4)
     metric1.metric("Kendaraan melewati garis", total_count)
     metric2.metric("Pelanggaran lawan arah", total_violations)
-    metric3.metric("Kategori terpantau", len(VEHICLE_CLASSES))
+    metric3.metric("Terobos lampu merah", total_red_light)
+    metric4.metric("Kejadian kemacetan", total_congestion)
     st.subheader("Volume kendaraan tersimpan")
     if not summary.empty and (summary["event_type"] == "count").any():
         chart_data = (
@@ -211,11 +247,20 @@ with live:
 
         try:
             processor = TrafficProcessor(
-                model_path, confidence, tripwire, expected_direction
+                model_path,
+                confidence,
+                tripwire,
+                expected_direction,
+                stop_line_y=stop_line,
+                light_mode=light_mode,
+                light_roi=light_roi,
             )
             session_id = uuid.uuid4().hex
             frame_placeholder = st.empty()
             count_placeholder = st.empty()
+            status_column, light_column = st.columns(2)
+            congestion_placeholder = status_column.empty()
+            light_placeholder = light_column.empty()
             status = st.empty()
             frame_number = 0
             SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
@@ -227,7 +272,7 @@ with live:
                 for event in events:
                     snapshot_path: str | None = None
                     occurred_at = datetime.now().astimezone().isoformat(timespec="seconds")
-                    if event.event_type == "wrong_way":
+                    if event.event_type in ("wrong_way", "red_light"):
                         filename = f"{session_id}_{event.track_id}_{frame_number}.jpg"
                         destination = SNAPSHOT_DIR / filename
                         if not cv2.imwrite(str(destination), annotated):
@@ -247,6 +292,11 @@ with live:
                         for name in VEHICLE_CLASSES
                     )
                 )
+                congestion_placeholder.metric(
+                    "Kondisi lalu lintas", processor.congestion_level.upper()
+                )
+                if light_mode != "off":
+                    light_placeholder.metric("Lampu", processor.light_state.upper())
                 status.caption(
                     f"Frame {frame_number + 1} · inferensi {inference_ms:.1f} ms"
                 )
@@ -262,8 +312,24 @@ with live:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
 
+with congestion_tab:
+    st.subheader("Riwayat kemacetan")
+    st.caption(
+        "Status dihitung dari jumlah kendaraan, kecepatan rata-rata, dan okupansi jalan "
+        "(lancar / padat / macet), dihaluskan beberapa frame. Peristiwa dicatat saat "
+        "kondisi berubah menjadi padat atau macet."
+    )
+    congestion_rows = STORE.congestion_history()
+    if congestion_rows:
+        history = pd.DataFrame([dict(row) for row in congestion_rows]).rename(
+            columns={"occurred_at": "Waktu", "source": "Sumber", "level": "Tingkat"}
+        )
+        st.dataframe(history, use_container_width=True, hide_index=True)
+    else:
+        st.info("Belum ada kemacetan tercatat.")
+
 with violations:
-    st.subheader("Bukti kendaraan lawan arah")
+    st.subheader("Bukti pelanggaran (lawan arah & lampu merah)")
     violation_rows = STORE.recent_violations()
     if not violation_rows:
         st.info("Belum ada pelanggaran yang tercatat.")
@@ -275,7 +341,8 @@ with violations:
             else:
                 left.caption("Snapshot tidak tersedia")
             right.markdown(
-                f"**{row['vehicle_class'].title()} · ID {row['track_id']}**  \n"
+                f"**{'Terobos lampu merah' if row['event_type'] == 'red_light' else 'Lawan arah'}"
+                f" · {row['vehicle_class'].title()} · ID {row['track_id']}**  \n"
                 f"Waktu: {row['occurred_at']}  \n"
                 f"Sumber: {row['source']}  \n"
                 f"Confidence: {row['confidence']:.0%}"
