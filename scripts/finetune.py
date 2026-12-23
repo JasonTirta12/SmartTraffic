@@ -13,6 +13,12 @@ name), .mp4 clips by recording site (the first 3 digits of MVI_xxxyy). Neighbour
 clips are near-identical, so a random split would leak answers into validation.
 
     python scripts/finetune.py --video-dir video --device 0
+
+To train on a merged dataset (CCTV pseudo-labels + hand-labelled InaTRC/Roboflow sets, built by
+scripts/merge_datasets.py) skip the labelling step with --data:
+
+    python scripts/finetune.py --data runs/finetune_data_v5/traffic.yaml --name finetune_v5 ^
+        --output yolo11n-traffic-v5.pt --freeze 0 --device 0
 """
 from __future__ import annotations
 
@@ -261,13 +267,20 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--relabel", action="store_true", help="redo pseudo-labelling even if traffic.yaml exists")
     p.add_argument("--export-manual", type=int, default=0, help="copy n val frames to <work>/manual_label")
+    p.add_argument("--data", type=Path, default=None,
+                   help="train on this data yaml (e.g. from merge_datasets.py) and skip pseudo-labelling")
     a = p.parse_args()
     if a.hd_stride % a.mp4_track_stride:
         p.error("--hd-stride must be a multiple of --mp4-track-stride")
 
-    yaml = a.work / "traffic.yaml"
-    if a.relabel or not yaml.exists():
-        yaml = prepare(a)
+    if a.data is not None:
+        if not a.data.exists():
+            p.error(f"{a.data} not found")
+        yaml = a.data
+    else:
+        yaml = a.work / "traffic.yaml"
+        if a.relabel or not yaml.exists():
+            yaml = prepare(a)
 
     if a.export_manual:
         export_manual(a.work, a.export_manual, a.work / "manual_label")
@@ -279,6 +292,16 @@ def main() -> None:
                 freeze=a.freeze, flipud=0.0, plots=True)
     a.output.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(Path(tuned.trainer.best), a.output)
+
+    if a.data is not None:
+        # the merged val split mixes hand labels and pseudo-labels, so score on the hand-labelled sets instead
+        print(f"saved {a.output}")
+        print("score it on hand-labelled data, e.g.:")
+        print(f"  python scripts/evaluate.py --data runs/manual_test --models yolo11n.pt {a.output} yolo11x.pt@960")
+        for t in sorted((a.data.parent / "test").glob("*")):
+            print(f"  python scripts/evaluate.py --data {t.as_posix()} --models yolo11n.pt {a.output} yolo11x.pt@960"
+                  f" --work runs/eval_{t.name}")
+        return
 
     # score student, stock model and teacher on the same val frames
     rows = []

@@ -204,6 +204,3 @@ With the first guess at the thresholds, accuracy was 63% on 60 clips; the main e
 - Tracking and counting quality depend on the detector. In heavy, stop-and-go traffic, occlusion can cause ID switches and miscounts.
 - The dataset is 2004, low resolution and from one camera, so results may not transfer to other cameras.
 - Not implemented: license plate recognition, cloud sync, or a production multi-camera service.
-
-
-coba dari data yang ada di fine tune model yolonya terus implmentasikan hal yang ingin saya lakukan.
