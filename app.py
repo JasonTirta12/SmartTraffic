@@ -42,13 +42,13 @@ with st.sidebar:
     source_label = "camera"
     uploaded_file = None
     if source_type == "Klip lokal":
-        clips = sorted((ROOT / "video").rglob("*.avi"))
+        clips = sorted([*(ROOT / "video").rglob("*.avi"), *(ROOT / "video").rglob("*.mp4")])
         if clips:
             selected_clip = st.selectbox("Pilih klip", clips, format_func=lambda path: path.name)
             source = str(selected_clip)
             source_label = selected_clip.name
         else:
-            st.warning("Folder video/ belum memiliki klip .avi.")
+            st.warning("Folder video/ belum memiliki klip .avi atau .mp4.")
             source = ""
     elif source_type == "Unggah video":
         uploaded_file = st.file_uploader("Pilih video", type=["mp4", "avi"])

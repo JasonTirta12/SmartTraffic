@@ -68,32 +68,46 @@ The clips are used in two ways: as sample footage for the dashboard, and as trai
 
 ## Fine-tuning the model
 
-The base model is COCO-pretrained `yolo11n.pt`, which works on general photos but is not adapted to this low-resolution, fixed highway camera. Fine-tuning is transfer learning: start from the pretrained weights and keep training on footage from this camera.
+The base model is COCO-pretrained `yolo11n.pt`, which works on general photos but is not adapted to these fixed highway cameras. Fine-tuning is transfer learning: start from the pretrained weights and keep training on footage from these cameras. The goal is a small, fast model whose accuracy is close to the large `yolo11x.pt`.
 
-Because the dataset has no boxes, [scripts/finetune.py](scripts/finetune.py) uses **pseudo-labelling** (knowledge distillation):
+The clips live in two folders, both searched recursively:
 
-1. Extract every 2nd frame from each `.avi` clip, skipping the corrupted first frame. Any `.mp4` clips in `video/` (for example `video/2/`, 960x540) are also used, sampled every 10th frame because they are much longer (`--extra-dir`, `--hd-stride`).
-2. Run a larger, more accurate teacher model (`yolo11x.pt`, confidence 0.4) on each frame. Its boxes for car, motorcycle, bus and truck are saved as YOLO-format labels.
-3. Split the clips 80/20 into train and validation **by clip**, with a fixed seed. Frames from one clip are nearly identical, so splitting by frame would leak the answers into validation.
-4. Fine-tune `yolo11n.pt` on the pseudo-labels and save the best weights as `yolo11n-traffic.pt`.
+```
+video/avi/   254 UCSD I-5 clips, 320x240, ~50 frames each
+video/mp4/   100 longer clips, 960x540, 25 fps (MVI_xxxyy.mp4)
+```
+
+Because the clips have no boxes, [scripts/finetune.py](scripts/finetune.py) uses **pseudo-labelling** (knowledge distillation):
+
+1. A large teacher (`yolo11x.pt` at 960 px, confidence 0.25) **tracks** vehicles through every clip with ByteTrack. `.avi` clips are tracked on every frame (skipping the corrupted first frame), `.mp4` clips on every 2nd frame (`--mp4-track-stride`).
+2. The labels are cleaned with the tracks: tracks seen in fewer than 3 frames are dropped as flicker, gaps of up to 2 frames are filled by interpolation, and each track keeps one majority-vote class.
+3. Every 2nd `.avi` frame (`--stride`) and every 10th `.mp4` frame (`--hd-stride`) is saved as a training image with its labels.
+4. Validation takes whole **groups**, about 20% per format: `.avi` clips by hour block (from the file name), `.mp4` clips by recording site (the first 3 digits of `MVI_xxxyy`). Neighbouring clips are nearly identical, so splitting by frame or by clip would leak the answers into validation.
+5. `yolo11n.pt` is fine-tuned on the pseudo-labels (640 px, AdamW, backbone frozen, no vertical flip) and the best weights are saved as `yolo11n-traffic.pt`.
+6. The stock model, the fine-tuned model and the teacher are scored on the same validation frames, with mAP and inference time per image.
 
 ```bash
-python scripts/finetune.py --archive archive.zip --teacher yolo11x.pt --epochs 30
+python scripts/finetune.py --video-dir video --device 0 --export-manual 100
 ```
 
 | Setting | Default |
 | --- | --- |
-| Base model | `yolo11n.pt` |
+| Base model / teacher | `yolo11n.pt` / `yolo11x.pt` at 960 px |
 | Classes | car, motorcycle, bus, truck |
-| Epochs / image size / batch | 30 / 320 px / 32 |
-| Early stopping | patience 10 |
-| Device | `mps` (Apple GPU). Use `--device 0` for an NVIDIA GPU, or `cpu`. |
+| Epochs / image size / batch | 80 / 640 px / 32 |
+| Optimizer | AdamW, lr0 0.001, first 10 layers frozen |
+| Early stopping | patience 20 |
+| Device | the first CUDA GPU if available, otherwise `cpu` (`--device mps` on a Mac) |
 
-For a better result on a stronger GPU, try `--imgsz 640 --epochs 50`, or a larger base such as `--base yolo11s.pt`. Labelling and training run in one command. If the script is interrupted while labelling, it starts labelling again from scratch.
+Labelling and training run in one command. The labels are cached in `--work` (default `runs/finetune_data`); pass `--relabel` to redo them. `--export-manual N` copies N validation frames with their pseudo-labels to `<work>/manual_label` as a starting point for hand labelling. If there are no clips in `video/`, `--archive archive.zip` extracts the `.avi` clips from the dataset archive instead.
 
 After training, type `yolo11n-traffic.pt` into the sidebar's "Model YOLO" field.
 
-**Status and how to read the results.** The fine-tune has not been run to completion yet, so no `yolo11n-traffic.pt` and no metrics are included. When it runs, the script prints mAP50 and mAP50-95 on the held-out clips. These scores are measured against the teacher's pseudo-labels, not human annotation. They show how well the small model imitates the teacher on this camera, not true accuracy. Real accuracy needs a hand-labelled test set.
+**How to read the results.** The script's table is scored against the teacher's pseudo-labels, so it shows how closely the small model imitates the teacher; the teacher's own row is a ceiling, not a real score. True accuracy needs hand labels: [scripts/evaluate.py](scripts/evaluate.py) scores any set of models on a hand-labelled folder (`images/`, `labels/`), for example:
+
+```bash
+python scripts/evaluate.py --data runs/manual_test --models yolo11n.pt yolo11n-traffic.pt yolo11x.pt@960
+```
 
 ## Project structure
 
@@ -104,9 +118,10 @@ traffic/analytics.py    Line-crossing and wrong-way geometry
 traffic/signal.py       Traffic-light colour detection
 traffic/storage.py      SQLite storage and aggregate queries
 scripts/finetune.py     Pseudo-labelling and fine-tuning script
+scripts/evaluate.py     Scores detectors on a hand-labelled test set
 scripts/eval_congestion.py  Checks the congestion classifier against the dataset labels
 tests/                  Unit tests for analytics and storage
-video/                  Local .avi clips shown in the sidebar
+video/                  Local clips shown in the sidebar: video/avi and video/mp4 (git-ignored)
 data/                   SQLite database and violation snapshots (git-ignored)
 archive.zip             UCSD / WSDOT traffic dataset
 yolo11n.pt              Pretrained base weights
@@ -189,6 +204,3 @@ With the first guess at the thresholds, accuracy was 63% on 60 clips; the main e
 - Tracking and counting quality depend on the detector. In heavy, stop-and-go traffic, occlusion can cause ID switches and miscounts.
 - The dataset is 2004, low resolution and from one camera, so results may not transfer to other cameras.
 - Not implemented: license plate recognition, cloud sync, or a production multi-camera service.
-
-
-coba dari data yang ada di fine tune model yolonya terus implmentasikan hal yang ingin saya lakukan.
